@@ -32,10 +32,9 @@ jobs:
           node-version: 22
           cache: npm
 
-      # The branch lockfile does not yet include Vitest and currently causes
-      # npm's dependency-tree resolver to crash. Ignore it until it is regenerated.
+      # Use the committed lockfile and avoid npm install's dependency re-resolution.
       - name: Install dependencies
-        run: npm install --package-lock=false --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Generate Prisma Client
         run: npx prisma generate
