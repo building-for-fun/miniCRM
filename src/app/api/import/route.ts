@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
+import { createIdMap, resolveId } from '@/lib/import-mapping'
 
 interface ImportOrganization {
   id: string
@@ -60,32 +61,6 @@ interface ImportData {
   tasks: ImportTask[]
 }
 
-type IdMap = Map<string, string>
-
-function createIdMap(records: Array<{ id: string }>, entity: string): IdMap {
-  const ids = new Map<string, string>()
-
-  for (const record of records) {
-    if (!record.id || typeof record.id !== 'string') {
-      throw new Error(`Invalid ${entity} id`)
-    }
-    if (ids.has(record.id)) {
-      throw new Error(`Duplicate ${entity} id in import: ${record.id}`)
-    }
-    ids.set(record.id, crypto.randomUUID())
-  }
-
-  return ids
-}
-
-function resolveId(map: IdMap, sourceId: string, relation: string, recordId: string): string {
-  const resolvedId = map.get(sourceId)
-  if (!resolvedId) {
-    throw new Error(`Missing ${relation} reference "${sourceId}" on record "${recordId}"`)
-  }
-  return resolvedId
-}
-
 function isImportData(value: unknown): value is ImportData {
   if (!value || typeof value !== 'object') return false
 
@@ -105,8 +80,8 @@ export async function POST(request: NextRequest) {
     }
 
     const body = payload
-    // Allocate every destination ID before writing any records. All relationships
-    // are then resolved by source ID, never by mutable/non-unique display names.
+    // Allocate every destination ID before writing any records. Relationships
+    // are resolved by source ID, never by mutable or non-unique display names.
     const organizationIdMap = createIdMap(body.organizations, 'organization')
     const contactIdMap = createIdMap(body.contacts, 'contact')
     const leadIdMap = createIdMap(body.leads, 'lead')
@@ -138,8 +113,7 @@ export async function POST(request: NextRequest) {
       resolveId(organizationIdMap, task.organizationId, 'organization', task.id)
     }
 
-    // Keep the dependency order explicit: organizations → contacts → leads →
-    // activities/tasks. Atomic rollback is handled in the follow-up import issue.
+    // Keep dependency order explicit. Atomic rollback is tracked separately in #2.
     for (const organization of body.organizations) {
       await prisma.organization.create({
         data: {
