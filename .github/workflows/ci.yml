@@ -17,7 +17,7 @@ jobs:
   quality:
     name: Test, lint, and build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     env:
       DATABASE_URL: file:./ci.db
@@ -32,10 +32,10 @@ jobs:
           node-version: 22
           cache: npm
 
-      # Use npm install until package-lock.json is synchronized with Vitest.
-      # Switch this to npm ci once the updated lockfile is committed.
+      # The branch lockfile does not yet include Vitest and currently causes
+      # npm's dependency-tree resolver to crash. Ignore it until it is regenerated.
       - name: Install dependencies
-        run: npm install
+        run: npm install --package-lock=false --no-audit --no-fund
 
       - name: Generate Prisma Client
         run: npx prisma generate
