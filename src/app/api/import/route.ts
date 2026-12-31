@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
-import { PrismaClient } from '@prisma/client'
+import { createIdMap, resolveId } from '@/lib/import-mapping'
 
 interface ImportOrganization {
   id: string
@@ -8,9 +8,6 @@ interface ImportOrganization {
   industry: string | null
   size: string | null
   website: string | null
-  createdAt: string
-  updatedAt: string
-  contacts: ImportContact[]
 }
 
 interface ImportContact {
@@ -19,10 +16,7 @@ interface ImportContact {
   email: string
   phone: string | null
   role: string | null
-  organizationId: string | null
-  createdAt: string
-  updatedAt: string
-  leads: ImportLead[]
+  organizationId: string
 }
 
 interface ImportLead {
@@ -33,12 +27,8 @@ interface ImportLead {
   priority: string
   nextAction: string | null
   notes: string | null
-  organizationId: string | null
-  contactId: string | null
-  createdAt: string
-  updatedAt: string
-  activities: ImportActivity[]
-  tasks: ImportTask[]
+  organizationId: string
+  contactId: string
 }
 
 interface ImportActivity {
@@ -47,9 +37,9 @@ interface ImportActivity {
   description: string
   outcome: string | null
   timestamp: string
-  leadId: string | null
-  contactId: string | null
-  organizationId: string | null
+  leadId: string
+  contactId: string
+  organizationId: string
 }
 
 interface ImportTask {
@@ -58,9 +48,9 @@ interface ImportTask {
   dueDate: string
   priority: string
   completed: boolean
-  leadId: string | null
-  contactId: string | null
-  organizationId: string | null
+  leadId: string
+  contactId: string
+  organizationId: string
 }
 
 interface ImportData {
@@ -71,301 +61,149 @@ interface ImportData {
   tasks: ImportTask[]
 }
 
-function generateNewId(): string {
-  return crypto.randomUUID()
-}
+function isImportData(value: unknown): value is ImportData {
+  if (!value || typeof value !== 'object') return false
 
-function buildContactData(contact: ImportContact, orgId?: string): PrismaClient['contact']['create']['args']['data'] {
-  return {
-    id: crypto.randomUUID(),
-    name: contact.name,
-    email: contact.email,
-    phone: contact.phone,
-    role: contact.role,
-    organizationId: contact.organizationId ?? (orgId ?? crypto.randomUUID()),
-  }
-}
-
-function buildLeadData(lead: ImportLead, orgId?: string, contactId?: string): PrismaClient['lead']['create']['args']['data'] {
-  const data: PrismaClient['lead']['create']['args']['data'] = {
-    id: crypto.randomUUID(),
-    title: lead.title,
-    status: lead.status,
-    source: lead.source,
-    priority: lead.priority,
-    nextAction: lead.nextAction,
-    notes: lead.notes,
-  }
-  if (orgId) data.organizationId = orgId
-  if (contactId) data.contactId = contactId
-  return data
-}
-
-function buildActivityData(activity: ImportActivity, orgId?: string, contactId?: string): PrismaClient['activity']['create']['args']['data'] {
-  const data: PrismaClient['activity']['create']['args']['data'] = {
-    id: crypto.randomUUID(),
-    channel: activity.channel,
-    description: activity.description,
-    outcome: activity.outcome,
-    timestamp: new Date(activity.timestamp),
-  }
-  if (orgId) data.organizationId = orgId
-  if (contactId) data.contactId = contactId
-  if (orgId) data.leadId = crypto.randomUUID()
-  return data
-}
-
-function buildTaskData(task: ImportTask, orgId?: string, contactId?: string): PrismaClient['task']['create']['args']['data'] {
-  const data: PrismaClient['task']['create']['args']['data'] = {
-    id: crypto.randomUUID(),
-    title: task.title,
-    dueDate: task.dueDate,
-    priority: task.priority,
-    completed: task.completed,
-  }
-  if (orgId) data.organizationId = orgId
-  if (contactId) data.contactId = contactId
-  if (orgId) data.leadId = crypto.randomUUID()
-  return data
-}
-
-async function importOrganizations(
-  orgs: ImportData['organizations'],
-  existingOrgIds: Map<string, string>,
-  existingContactIds: Map<string, string>,
-  existingLeadIds: Map<string, string>
-) {
-  for (const org of orgs) {
-    const newId = generateNewId()
-    await prisma.organization.create({
-      data: {
-        id: newId,
-        name: org.name,
-        industry: org.industry,
-        size: org.size,
-        website: org.website,
-      }
-    })
-
-    for (const contact of org.contacts) {
-      const newContactId = generateNewId()
-      await prisma.contact.create({
-        data: buildContactData(contact, newId)
-      })
-      existingContactIds.set(contact.id, newContactId)
-
-      for (const lead of contact.leads) {
-        const newLeadId = generateNewId()
-        await prisma.lead.create({
-          data: buildLeadData(lead, newId, newContactId)
-        })
-        existingLeadIds.set(lead.id, newLeadId)
-
-        for (const activity of lead.activities) {
-          await prisma.activity.create({
-            data: buildActivityData(activity, newId, newContactId)
-          })
-        }
-
-        for (const task of lead.tasks) {
-          await prisma.task.create({
-            data: buildTaskData(task, newId, newContactId)
-          })
-        }
-      }
-    }
-  }
-}
-
-async function importContacts(
-  contacts: ImportData['contacts'],
-  orgIdMap: Map<string, string>,
-  existingContactIds: Map<string, string>,
-  existingLeadIds: Map<string, string>
-) {
-  for (const contact of contacts) {
-    const newContactId = generateNewId()
-    await prisma.contact.create({
-      data: buildContactData(contact)
-    })
-    existingContactIds.set(contact.id, newContactId)
-
-    for (const lead of contact.leads) {
-      const newLeadId = generateNewId()
-      await prisma.lead.create({
-        data: buildLeadData(lead, undefined, newContactId)
-      })
-      existingLeadIds.set(lead.id, newLeadId)
-
-      for (const activity of lead.activities) {
-        await prisma.activity.create({
-          data: buildActivityData(activity)
-        })
-      }
-
-      for (const task of lead.tasks) {
-        await prisma.task.create({
-          data: buildTaskData(task)
-        })
-      }
-    }
-  }
-}
-
-async function importLeads(
-  leads: ImportData['leads'],
-  orgIdMap: Map<string, string>,
-  contactIdMap: Map<string, string>
-) {
-  for (const lead of leads) {
-    const orgId = lead.organizationId ? orgIdMap.get(lead.organizationId) : undefined
-    const contactId = lead.contactId ? contactIdMap.get(lead.contactId) : undefined
-
-    await prisma.lead.create({
-      data: buildLeadData(lead, orgId, contactId)
-    })
-
-    for (const activity of lead.activities) {
-      await prisma.activity.create({
-        data: buildActivityData(activity, orgId, contactId)
-      })
-    }
-
-    for (const task of lead.tasks) {
-      await prisma.task.create({
-        data: buildTaskData(task, orgId, contactId)
-      })
-    }
-  }
-}
-
-async function importActivities(
-  activities: ImportData['activities'],
-  orgIdMap: Map<string, string>,
-  contactIdMap: Map<string, string>,
-  leadIdMap: Map<string, string>
-) {
-  for (const activity of activities) {
-    await prisma.activity.create({
-      data: {
-        id: crypto.randomUUID(),
-        channel: activity.channel,
-        description: activity.description,
-        outcome: activity.outcome,
-        timestamp: new Date(activity.timestamp),
-        ...(activity.leadId && leadIdMap.has(activity.leadId) ? { leadId: leadIdMap.get(activity.leadId) } : {}),
-        ...(activity.contactId && contactIdMap.has(activity.contactId) ? { contactId: contactIdMap.get(activity.contactId) } : {}),
-        ...(activity.organizationId && orgIdMap.has(activity.organizationId) ? { organizationId: orgIdMap.get(activity.organizationId) } : {}),
-      }
-    })
-  }
-}
-
-async function importTasks(
-  tasks: ImportData['tasks'],
-  orgIdMap: Map<string, string>,
-  contactIdMap: Map<string, string>,
-  leadIdMap: Map<string, string>
-) {
-  for (const task of tasks) {
-    await prisma.task.create({
-      data: {
-        id: crypto.randomUUID(),
-        title: task.title,
-        dueDate: task.dueDate,
-        priority: task.priority,
-        completed: task.completed,
-        ...(task.leadId && leadIdMap.has(task.leadId) ? { leadId: leadIdMap.get(task.leadId) } : {}),
-        ...(task.contactId && contactIdMap.has(task.contactId) ? { contactId: contactIdMap.get(task.contactId) } : {}),
-        ...(task.organizationId && orgIdMap.has(task.organizationId) ? { organizationId: orgIdMap.get(task.organizationId) } : {}),
-      }
-    })
-  }
+  const data = value as Record<string, unknown>
+  return ['organizations', 'contacts', 'leads', 'activities', 'tasks']
+    .every((key) => Array.isArray(data[key]))
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json() as ImportData
-
-    const existingOrgs = await prisma.organization.findMany({
-      select: { id: true }
-    })
-    const existingContacts = await prisma.contact.findMany({
-      select: { id: true, organizationId: true }
-    })
-    const existingLeads = await prisma.lead.findMany({
-      select: { id: true, organizationId: true, contactId: true }
-    })
-
-    const existingOrgIds = new Map(existingOrgs.map(o => [o.id, o.id]))
-    const existingContactIds = new Map(existingContacts.map(c => [c.id, c.id]))
-    const existingLeadIds = new Map(existingLeads.map(l => [l.id, l.id]))
-
-    const orgIdMap = new Map<string, string>()
-    const contactIdMap = new Map<string, string>()
-    const leadIdMap = new Map<string, string>()
-
-    await importOrganizations(
-      body.organizations,
-      existingOrgIds,
-      existingContactIds,
-      existingLeadIds
-    )
-
-    const newOrgs = await prisma.organization.findMany({
-      select: { id: true, name: true }
-    })
-    for (const org of newOrgs) {
-      orgIdMap.set(org.name, org.id)
+    const payload: unknown = await request.json()
+    if (!isImportData(payload)) {
+      return NextResponse.json(
+        { error: 'Invalid import payload: expected organizations, contacts, leads, activities, and tasks arrays' },
+        { status: 400 }
+      )
     }
 
-    await importContacts(
-      body.contacts,
-      orgIdMap,
-      existingContactIds,
-      existingLeadIds
-    )
+    const body = payload
+    // Allocate every destination ID before writing any records. Relationships
+    // are resolved by source ID, never by mutable or non-unique display names.
+    const organizationIdMap = createIdMap(body.organizations, 'organization')
+    const contactIdMap = createIdMap(body.contacts, 'contact')
+    const leadIdMap = createIdMap(body.leads, 'lead')
+    const activityIdMap = createIdMap(body.activities, 'activity')
+    const taskIdMap = createIdMap(body.tasks, 'task')
 
-    const newContacts = await prisma.contact.findMany({
-      select: { id: true, name: true, organizationId: true }
-    })
-    for (const contact of newContacts) {
-      contactIdMap.set(contact.name, contact.id)
+    // Validate the complete relationship graph before the first database write.
+    for (const contact of body.contacts) {
+      resolveId(organizationIdMap, contact.organizationId, 'organization', contact.id)
     }
 
-    await importLeads(
-      body.leads,
-      orgIdMap,
-      contactIdMap
-    )
-
-    const newLeads = await prisma.lead.findMany({
-      select: { id: true, title: true }
-    })
-    for (const lead of newLeads) {
-      leadIdMap.set(lead.title, lead.id)
+    for (const lead of body.leads) {
+      resolveId(organizationIdMap, lead.organizationId, 'organization', lead.id)
+      resolveId(contactIdMap, lead.contactId, 'contact', lead.id)
     }
 
-    await importActivities(
-      body.activities,
-      orgIdMap,
-      contactIdMap,
-      leadIdMap
-    )
+    for (const activity of body.activities) {
+      resolveId(leadIdMap, activity.leadId, 'lead', activity.id)
+      resolveId(contactIdMap, activity.contactId, 'contact', activity.id)
+      resolveId(organizationIdMap, activity.organizationId, 'organization', activity.id)
+      if (Number.isNaN(new Date(activity.timestamp).getTime())) {
+        throw new Error(`Invalid activity timestamp on record "${activity.id}"`)
+      }
+    }
 
-    await importTasks(
-      body.tasks,
-      orgIdMap,
-      contactIdMap,
-      leadIdMap
-    )
+    for (const task of body.tasks) {
+      resolveId(leadIdMap, task.leadId, 'lead', task.id)
+      resolveId(contactIdMap, task.contactId, 'contact', task.id)
+      resolveId(organizationIdMap, task.organizationId, 'organization', task.id)
+    }
 
-    return NextResponse.json({ ok: true })
+    // Keep dependency order explicit. Atomic rollback is tracked separately in #2.
+    for (const organization of body.organizations) {
+      await prisma.organization.create({
+        data: {
+          id: organizationIdMap.get(organization.id)!,
+          name: organization.name,
+          industry: organization.industry,
+          size: organization.size,
+          website: organization.website,
+        },
+      })
+    }
+
+    for (const contact of body.contacts) {
+      await prisma.contact.create({
+        data: {
+          id: contactIdMap.get(contact.id)!,
+          name: contact.name,
+          email: contact.email,
+          phone: contact.phone,
+          role: contact.role,
+          organizationId: resolveId(organizationIdMap, contact.organizationId, 'organization', contact.id),
+        },
+      })
+    }
+
+    for (const lead of body.leads) {
+      await prisma.lead.create({
+        data: {
+          id: leadIdMap.get(lead.id)!,
+          title: lead.title,
+          status: lead.status,
+          source: lead.source,
+          priority: lead.priority,
+          nextAction: lead.nextAction,
+          notes: lead.notes,
+          organizationId: resolveId(organizationIdMap, lead.organizationId, 'organization', lead.id),
+          contactId: resolveId(contactIdMap, lead.contactId, 'contact', lead.id),
+        },
+      })
+    }
+
+    for (const activity of body.activities) {
+      await prisma.activity.create({
+        data: {
+          id: activityIdMap.get(activity.id)!,
+          channel: activity.channel,
+          description: activity.description,
+          outcome: activity.outcome,
+          timestamp: new Date(activity.timestamp),
+          leadId: resolveId(leadIdMap, activity.leadId, 'lead', activity.id),
+          contactId: resolveId(contactIdMap, activity.contactId, 'contact', activity.id),
+          organizationId: resolveId(organizationIdMap, activity.organizationId, 'organization', activity.id),
+        },
+      })
+    }
+
+    for (const task of body.tasks) {
+      await prisma.task.create({
+        data: {
+          id: taskIdMap.get(task.id)!,
+          title: task.title,
+          dueDate: task.dueDate,
+          priority: task.priority,
+          completed: task.completed,
+          leadId: resolveId(leadIdMap, task.leadId, 'lead', task.id),
+          contactId: resolveId(contactIdMap, task.contactId, 'contact', task.id),
+          organizationId: resolveId(organizationIdMap, task.organizationId, 'organization', task.id),
+        },
+      })
+    }
+
+    return NextResponse.json({
+      ok: true,
+      imported: {
+        organizations: body.organizations.length,
+        contacts: body.contacts.length,
+        leads: body.leads.length,
+        activities: body.activities.length,
+        tasks: body.tasks.length,
+      },
+    })
   } catch (error) {
     console.error('Import failed:', error)
+    const message = error instanceof Error ? error.message : 'Failed to import data'
+    const isValidationError = message.startsWith('Invalid ') ||
+      message.startsWith('Duplicate ') ||
+      message.startsWith('Missing ')
     return NextResponse.json(
-      { error: 'Failed to import data' },
-      { status: 500 }
+      { error: isValidationError ? message : 'Failed to import data' },
+      { status: isValidationError ? 400 : 500 }
     )
   }
 }

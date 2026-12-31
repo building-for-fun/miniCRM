@@ -423,7 +423,7 @@ function Topbar({
                   input.type = 'file'
                   input.accept = '.json'
                   input.onchange = e => {
-                    const file = (e.target as HTMLInputElement).files[0]
+                    const file = (e.target as HTMLInputElement).files?.[0]
                     if (file) handleImport(file)
                   }
                   input.click()

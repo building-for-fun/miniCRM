@@ -58,19 +58,17 @@ export default function SettingsView() {
             <input
               type="file"
               accept=".json"
-              onChange={e => {
-                const file = (e.target as HTMLInputElement).files[0]
-                if (file) {
-                  const reader = new FileReader()
-                  reader.onload = () => {
-                    try {
-                      const data = JSON.parse(reader.result as string) as ExportedData
-                      importData(data).then(() => showToast('Import completed'))
-                    } catch {
-                      showToast('Invalid export file format')
-                    }
-                  }
-                  reader.readAsText(file)
+              onChange={async e => {
+                const file = (e.target as HTMLInputElement).files?.[0]
+                if (!file) return
+
+                try {
+                  const text = await file.text()
+                  const data = JSON.parse(text) as ExportedData
+                  await importData(data)
+                  showToast('Import completed')
+                } catch (error) {
+                  showToast(error instanceof Error ? error.message : 'Invalid export file format')
                 }
               }}
             />
