@@ -51,25 +51,45 @@ export async function PATCH(request: NextRequest) {
     const body = await request.json()
     const { id, completed } = body
 
-    const task = await prisma.task.update({
-      where: { id },
-      data: { completed },
-      include: { lead: true, contact: true, organization: true }
-    })
-
-    if (completed) {
-      await prisma.activity.create({
-        data: {
-          channel: 'Task',
-          description: `Completed task: "${task.title}"`,
-          outcome: 'Action finished',
-          leadId: task.leadId,
-          contactId: task.contactId,
-          organizationId: task.organizationId
-        }
-      })
+    if (typeof id !== 'string' || typeof completed !== 'boolean') {
+      return NextResponse.json(
+        { error: 'A task id and boolean completed value are required' },
+        { status: 400 }
+      )
     }
 
+    const task = await prisma.$transaction(async (tx) => {
+      const existingTask = await tx.task.findUnique({ where: { id } })
+      if (!existingTask) return null
+
+      const updatedTask = existingTask.completed === completed
+        ? await tx.task.findUnique({
+            where: { id },
+            include: { lead: true, contact: true, organization: true }
+          })
+        : await tx.task.update({
+            where: { id },
+            data: { completed },
+            include: { lead: true, contact: true, organization: true }
+          })
+
+      if (!existingTask.completed && completed && updatedTask) {
+        await tx.activity.create({
+          data: {
+            channel: 'Task',
+            description: `Completed task: "${updatedTask.title}"`,
+            outcome: 'Action finished',
+            leadId: updatedTask.leadId,
+            contactId: updatedTask.contactId,
+            organizationId: updatedTask.organizationId
+          }
+        })
+      }
+
+      return updatedTask
+    })
+
+    if (!task) return NextResponse.json({ error: 'Task not found' }, { status: 404 })
     return NextResponse.json(task)
   } catch (error) {
     return mutationError(error, 'Failed to update task')

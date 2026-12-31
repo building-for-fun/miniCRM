@@ -19,11 +19,11 @@ export async function GET(
       tasks: { orderBy: { createdAt: 'desc' } }
     }
   })
-  
+
   if (!lead) {
     return NextResponse.json({ error: 'Lead not found' }, { status: 404 })
   }
-  
+
   return NextResponse.json(lead)
 }
 
@@ -34,11 +34,6 @@ export async function PATCH(
   try {
     const { id } = await params
     const body = await request.json()
-
-    const oldLead = await prisma.lead.findUnique({ where: { id } })
-    if (!oldLead) {
-      return NextResponse.json({ error: 'Lead not found' }, { status: 404 })
-    }
 
     const data: {
       title?: string
@@ -52,23 +47,34 @@ export async function PATCH(
       if (field in body) data[field] = body[field]
     }
 
-    const lead = await prisma.lead.update({
-      where: { id },
-      data,
-      include: { contact: true, organization: true }
+    const lead = await prisma.$transaction(async (tx) => {
+      const oldLead = await tx.lead.findUnique({ where: { id } })
+      if (!oldLead) return null
+
+      const updatedLead = await tx.lead.update({
+        where: { id },
+        data,
+        include: { contact: true, organization: true }
+      })
+
+      if (typeof data.status === 'string' && data.status !== oldLead.status) {
+        await tx.activity.create({
+          data: {
+            channel: 'Status',
+            description: `Stage updated from "${oldLead.status}" to "${data.status}"`,
+            outcome: 'Pipeline advancement',
+            leadId: updatedLead.id,
+            contactId: updatedLead.contactId,
+            organizationId: updatedLead.organizationId
+          }
+        })
+      }
+
+      return updatedLead
     })
 
-    if (typeof data.status === 'string' && data.status !== oldLead.status) {
-      await prisma.activity.create({
-        data: {
-          channel: 'Status',
-          description: `Stage updated from "${oldLead.status}" to "${data.status}"`,
-          outcome: 'Pipeline advancement',
-          leadId: lead.id,
-          contactId: lead.contactId,
-          organizationId: lead.organizationId
-        }
-      })
+    if (!lead) {
+      return NextResponse.json({ error: 'Lead not found' }, { status: 404 })
     }
 
     return NextResponse.json(lead)
