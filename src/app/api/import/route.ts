@@ -1,189 +1,136 @@
 import { NextRequest, NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
 import { createIdMap, resolveId } from '@/lib/import-mapping'
+import { validateImportData } from '@/lib/import-validation'
 
-interface ImportOrganization {
-  id: string
-  name: string
-  industry: string | null
-  size: string | null
-  website: string | null
-}
-
-interface ImportContact {
-  id: string
-  name: string
-  email: string
-  phone: string | null
-  role: string | null
-  organizationId: string
-}
-
-interface ImportLead {
-  id: string
-  title: string
-  status: string
-  source: string | null
-  priority: string
-  nextAction: string | null
-  notes: string | null
-  organizationId: string
-  contactId: string
-}
-
-interface ImportActivity {
-  id: string
-  channel: string
-  description: string
-  outcome: string | null
-  timestamp: string
-  leadId: string
-  contactId: string
-  organizationId: string
-}
-
-interface ImportTask {
-  id: string
-  title: string
-  dueDate: string
-  priority: string
-  completed: boolean
-  leadId: string
-  contactId: string
-  organizationId: string
-}
-
-interface ImportData {
-  organizations: ImportOrganization[]
-  contacts: ImportContact[]
-  leads: ImportLead[]
-  activities: ImportActivity[]
-  tasks: ImportTask[]
-}
-
-function isImportData(value: unknown): value is ImportData {
-  if (!value || typeof value !== 'object') return false
-
-  const data = value as Record<string, unknown>
-  return ['organizations', 'contacts', 'leads', 'activities', 'tasks']
-    .every((key) => Array.isArray(data[key]))
-}
+const MAX_IMPORT_BYTES = 5 * 1024 * 1024
 
 export async function POST(request: NextRequest) {
   try {
-    const payload: unknown = await request.json()
-    if (!isImportData(payload)) {
+    const contentLength = Number(request.headers.get('content-length') ?? 0)
+    if (contentLength > MAX_IMPORT_BYTES) {
+      return NextResponse.json({ error: 'Import payload exceeds the 5 MB limit' }, { status: 413 })
+    }
+
+    const rawBody = await request.text()
+    if (new TextEncoder().encode(rawBody).byteLength > MAX_IMPORT_BYTES) {
+      return NextResponse.json({ error: 'Import payload exceeds the 5 MB limit' }, { status: 413 })
+    }
+
+    let payload: unknown
+    try {
+      payload = JSON.parse(rawBody)
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON payload' }, { status: 400 })
+    }
+
+    const validation = validateImportData(payload)
+    if (!validation.success) {
       return NextResponse.json(
-        { error: 'Invalid import payload: expected organizations, contacts, leads, activities, and tasks arrays' },
+        { error: 'Invalid import payload', details: validation.errors },
         { status: 400 }
       )
     }
 
-    const body = payload
-    // Allocate every destination ID before writing any records. Relationships
-    // are resolved by source ID, never by mutable or non-unique display names.
+    const body = validation.data
+    // Allocate destination IDs and validate the entire relationship graph before
+    // opening the transaction, so malformed references never reach the database.
     const organizationIdMap = createIdMap(body.organizations, 'organization')
     const contactIdMap = createIdMap(body.contacts, 'contact')
     const leadIdMap = createIdMap(body.leads, 'lead')
     const activityIdMap = createIdMap(body.activities, 'activity')
     const taskIdMap = createIdMap(body.tasks, 'task')
 
-    // Validate the complete relationship graph before the first database write.
     for (const contact of body.contacts) {
       resolveId(organizationIdMap, contact.organizationId, 'organization', contact.id)
     }
-
     for (const lead of body.leads) {
       resolveId(organizationIdMap, lead.organizationId, 'organization', lead.id)
       resolveId(contactIdMap, lead.contactId, 'contact', lead.id)
     }
-
     for (const activity of body.activities) {
       resolveId(leadIdMap, activity.leadId, 'lead', activity.id)
       resolveId(contactIdMap, activity.contactId, 'contact', activity.id)
       resolveId(organizationIdMap, activity.organizationId, 'organization', activity.id)
-      if (Number.isNaN(new Date(activity.timestamp).getTime())) {
-        throw new Error(`Invalid activity timestamp on record "${activity.id}"`)
-      }
     }
-
     for (const task of body.tasks) {
       resolveId(leadIdMap, task.leadId, 'lead', task.id)
       resolveId(contactIdMap, task.contactId, 'contact', task.id)
       resolveId(organizationIdMap, task.organizationId, 'organization', task.id)
     }
 
-    // Keep dependency order explicit. Atomic rollback is tracked separately in #2.
-    for (const organization of body.organizations) {
-      await prisma.organization.create({
-        data: {
-          id: organizationIdMap.get(organization.id)!,
-          name: organization.name,
-          industry: organization.industry,
-          size: organization.size,
-          website: organization.website,
-        },
-      })
-    }
+    await prisma.$transaction(async (tx) => {
+      for (const organization of body.organizations) {
+        await tx.organization.create({
+          data: {
+            id: organizationIdMap.get(organization.id)!,
+            name: organization.name,
+            industry: organization.industry,
+            size: organization.size,
+            website: organization.website,
+          },
+        })
+      }
 
-    for (const contact of body.contacts) {
-      await prisma.contact.create({
-        data: {
-          id: contactIdMap.get(contact.id)!,
-          name: contact.name,
-          email: contact.email,
-          phone: contact.phone,
-          role: contact.role,
-          organizationId: resolveId(organizationIdMap, contact.organizationId, 'organization', contact.id),
-        },
-      })
-    }
+      for (const contact of body.contacts) {
+        await tx.contact.create({
+          data: {
+            id: contactIdMap.get(contact.id)!,
+            name: contact.name,
+            email: contact.email,
+            phone: contact.phone,
+            role: contact.role,
+            organizationId: resolveId(organizationIdMap, contact.organizationId, 'organization', contact.id),
+          },
+        })
+      }
 
-    for (const lead of body.leads) {
-      await prisma.lead.create({
-        data: {
-          id: leadIdMap.get(lead.id)!,
-          title: lead.title,
-          status: lead.status,
-          source: lead.source,
-          priority: lead.priority,
-          nextAction: lead.nextAction,
-          notes: lead.notes,
-          organizationId: resolveId(organizationIdMap, lead.organizationId, 'organization', lead.id),
-          contactId: resolveId(contactIdMap, lead.contactId, 'contact', lead.id),
-        },
-      })
-    }
+      for (const lead of body.leads) {
+        await tx.lead.create({
+          data: {
+            id: leadIdMap.get(lead.id)!,
+            title: lead.title,
+            status: lead.status,
+            source: lead.source,
+            priority: lead.priority,
+            nextAction: lead.nextAction,
+            notes: lead.notes,
+            organizationId: resolveId(organizationIdMap, lead.organizationId, 'organization', lead.id),
+            contactId: resolveId(contactIdMap, lead.contactId, 'contact', lead.id),
+          },
+        })
+      }
 
-    for (const activity of body.activities) {
-      await prisma.activity.create({
-        data: {
-          id: activityIdMap.get(activity.id)!,
-          channel: activity.channel,
-          description: activity.description,
-          outcome: activity.outcome,
-          timestamp: new Date(activity.timestamp),
-          leadId: resolveId(leadIdMap, activity.leadId, 'lead', activity.id),
-          contactId: resolveId(contactIdMap, activity.contactId, 'contact', activity.id),
-          organizationId: resolveId(organizationIdMap, activity.organizationId, 'organization', activity.id),
-        },
-      })
-    }
+      for (const activity of body.activities) {
+        await tx.activity.create({
+          data: {
+            id: activityIdMap.get(activity.id)!,
+            channel: activity.channel,
+            description: activity.description,
+            outcome: activity.outcome,
+            timestamp: new Date(activity.timestamp),
+            leadId: resolveId(leadIdMap, activity.leadId, 'lead', activity.id),
+            contactId: resolveId(contactIdMap, activity.contactId, 'contact', activity.id),
+            organizationId: resolveId(organizationIdMap, activity.organizationId, 'organization', activity.id),
+          },
+        })
+      }
 
-    for (const task of body.tasks) {
-      await prisma.task.create({
-        data: {
-          id: taskIdMap.get(task.id)!,
-          title: task.title,
-          dueDate: task.dueDate,
-          priority: task.priority,
-          completed: task.completed,
-          leadId: resolveId(leadIdMap, task.leadId, 'lead', task.id),
-          contactId: resolveId(contactIdMap, task.contactId, 'contact', task.id),
-          organizationId: resolveId(organizationIdMap, task.organizationId, 'organization', task.id),
-        },
-      })
-    }
+      for (const task of body.tasks) {
+        await tx.task.create({
+          data: {
+            id: taskIdMap.get(task.id)!,
+            title: task.title,
+            dueDate: task.dueDate,
+            priority: task.priority,
+            completed: task.completed,
+            leadId: resolveId(leadIdMap, task.leadId, 'lead', task.id),
+            contactId: resolveId(contactIdMap, task.contactId, 'contact', task.id),
+            organizationId: resolveId(organizationIdMap, task.organizationId, 'organization', task.id),
+          },
+        })
+      }
+    })
 
     return NextResponse.json({
       ok: true,
